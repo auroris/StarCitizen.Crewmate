@@ -29,6 +29,8 @@ on:
 
 permissions:
   contents: write
+  # Lets the signing step sign in to Azure with the run's GitHub token.
+  id-token: write
 
 concurrency:
   group: release
@@ -74,9 +76,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = Join-Path $env:RUNNER_TEMP 'sc-release'
           $debugStage = Join-Path $env:RUNNER_TEMP 'sc-debug'
-          $zipPath = "artifacts/StarCitizen.Crewmate-$env:RELEASE_VERSION-win-x64.zip"
 
-          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
           foreach ($configuration in 'Release', 'Debug') {
             $destination = if ($configuration -eq 'Release') { $stage } else { $debugStage }
             $symbols = if ($configuration -eq 'Release') { 'none' } else { 'embedded' }
@@ -109,6 +109,31 @@ jobs:
           & "$stage/crewmate-debug.exe" --write-controls "$stage/controls.example.json" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'Failed to generate controls.example.json.' }
 
+      # Signs the two executables before the archive is made from them. Azure trusts the main branch alone, so a dry
+      # run from another branch packages them unsigned.
+      - name: Sign the executables
+        if: github.ref == 'refs/heads/main'
+        uses: auroris/AurorisNet.Build/actions/sign@main
+        with:
+          files: |
+            ${{ runner.temp }}/sc-release/crewmate.exe
+            ${{ runner.temp }}/sc-release/crewmate-debug.exe
+          client-id: ${{ vars.SIGNING_CLIENT_ID }}
+          tenant-id: ${{ vars.SIGNING_TENANT_ID }}
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          account: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile: ${{ vars.SIGNING_CERTIFICATE_PROFILE }}
+
+      - name: Package and check the release archive
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'sc-release'
+          $zipPath = "artifacts/StarCitizen.Crewmate-$env:RELEASE_VERSION-win-x64.zip"
+
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
           $files = Get-ChildItem -LiteralPath $stage | Where-Object Extension -NotIn '.lib', '.pdb'
           Compress-Archive -LiteralPath $files.FullName -DestinationPath $zipPath -Force
           $unpacked = Join-Path $env:RUNNER_TEMP 'sc-unpacked'
